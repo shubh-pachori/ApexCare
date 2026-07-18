@@ -1,0 +1,6 @@
+@ApexCare.WebApi_HostAddress = http://localhost:5177
+
+GET {{ApexCare.WebApi_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

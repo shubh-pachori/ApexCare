@@ -1,0 +1,204 @@
+# Software Requirements Specification (SRS)
+## Project: ApexCare — Real-time Telehealth & Medical Summarization Platform
+
+---
+
+## 1. Introduction
+
+### 1.1 Purpose
+This document specifies the software requirements for **ApexCare**, a secure, real-time Telehealth and Medical Summarization platform. It outlines the architecture, database schema, functional requirements, and cloud infrastructure integrations required to support patient-doctor virtual visits, collaborative clinical notes, and AI-powered medical documentation.
+
+### 1.2 Scope
+ApexCare is a web-based telehealth application designed to facilitate real-time clinical consultations. Key capabilities include:
+- Multi-role access (Patients and Doctors) secured by AWS Cognito RBAC.
+- Concurrency-controlled scheduling that prevents double-booking across different time zones.
+- Real-time video/audio visit interface using WebRTC.
+- Collaborative real-time clinical notes synchronized between doctors and patients via ASP.NET Core SignalR.
+- Secure, compliance-ready file sharing (prescriptions, test results) via AWS S3 and Pre-signed URLs.
+- AI-driven medical summarization that processes audio recordings to generate structured SOAP (Subjective, Objective, Assessment, Plan) notes.
+- High-performance, full-text medical history search leveraging PostgreSQL tsvector and tsquery.
+
+### 1.3 Intended Audience
+This document is intended for software developers, database administrators, system architects, QA engineers, and compliance officers who will build, audit, and test the ApexCare system.
+
+---
+
+## 2. System Architecture & Component Design
+
+The platform adopts a decoupled client-server architecture:
+- **Frontend**: A React application built with TypeScript, Tailwind CSS, shadcn/ui components, and Zustand for state management.
+- **Backend**: An ASP.NET Core 8 Web API structured using Domain-Driven Design (DDD) principles and CQRS pattern with MediatR.
+- **Real-time Engine**: ASP.NET Core SignalR for bi-directional live communication.
+- **Database**: PostgreSQL for persistent, transaction-safe storage, utilizing EF Core (Entity Framework Core) for database mapping.
+- **Cloud Services**: AWS Cognito (RBAC/JWT), AWS S3 (Secure Storage), AWS Transcribe (Audio Transcription), and AWS Bedrock (SOAP Note Generation).
+
+For the detailed architectural flow and component interaction diagrams, refer to [architecture_diagram.md](file:///Users/shubh/.gemini/antigravity/brain/e2433cef-5dd7-4ca5-94db-06680ce2e87e/architecture_diagram.md).
+
+---
+
+## 3. Specific Requirements
+
+### 3.1 Functional Requirements (FR)
+
+#### FR-1: Authentication & Role-Based Access Control (RBAC)
+- **FR-1.1**: The system must support two primary user roles: `Patient` and `Doctor`.
+- **FR-1.2**: All API endpoints must be protected using JWT authentication verified against AWS Cognito.
+- **FR-1.3**: Patients must only be able to view their own profile, schedule their own appointments, and view their clinical history.
+- **FR-1.4**: Doctors must be able to view and manage their schedule, access clinical histories of patients they consult with, edit clinical notes during visits, and generate AI summaries.
+
+#### FR-2: Timezone-Aware Appointment Booking & Concurrency Control
+- **FR-2.1**: The system must handle appointment bookings across different timezones. All timestamps must be stored in UTC format.
+- **FR-2.2**: The backend must run conflict-resolution checks to ensure a doctor does not have overlapping appointments.
+- **FR-2.3**: To prevent race conditions (double-booking when two patients try to book the same slot simultaneously), the database must enforce **Optimistic Concurrency Control** on the `Appointments` table using a concurrency token (`Version` or PostgreSQL `xmin` system column).
+
+#### FR-3: WebRTC Video Consultation & Call Synchronization
+- **FR-3.1**: The frontend must integrate a WebRTC video client to support multi-stream audio/video consultation.
+- **FR-3.2**: A SignalR connection must be established when a user enters the consultation room to synchronize participant states (e.g., "Doctor has entered the waiting room", "Patient connected", "Call ended").
+
+#### FR-4: Collaborative Clinical Notes
+- **FR-4.1**: During a consultation, the doctor and patient must be able to view real-time updates to clinical notes.
+- **FR-4.2**: The doctor is the primary author who can edit the note. The text content changes must be broadcasted via SignalR to the patient's screen in real-time.
+- **FR-4.3**: Text changes must be auto-saved to the database in debounced intervals.
+
+#### FR-5: Secure Document Storage (AWS S3 Presigned URLs)
+- **FR-5.1**: Medical records, prescriptions, and lab results must be uploaded to a secure, private AWS S3 bucket.
+- **FR-5.2**: The client must request a presigned upload URL from the C# backend to upload documents directly to S3.
+- **FR-5.3**: Document downloads must use short-lived presigned download URLs generated by the backend. No files should be accessible publicly.
+
+#### FR-6: AI Consultation Transcription & SOAP Note Generation
+- **FR-6.1**: Call audio recordings must be uploaded to an S3 bucket upon consultation completion.
+- **FR-6.2**: An AWS Lambda trigger (or direct backend request) must initiate an **AWS Transcribe** job to convert the audio to raw text.
+- **FR-6.3**: The raw transcript must be sent to **AWS Bedrock** (specifically a model like Anthropic Claude 3.x) with a custom system prompt to format a compliant SOAP clinical note template.
+- **FR-6.4**: The structured SOAP note must be saved to the database and made editable by the doctor for final approval.
+
+#### FR-7: Full-Text Medical History Search
+- **FR-7.1**: The system must support instant searching across historical clinical notes, patient medical summaries, and diagnoses.
+- **FR-7.2**: The backend must leverage PostgreSQL's native full-text search capability. A `tsvector` column index on search fields must be mapped using EF Core.
+- **FR-7.3**: Search queries must use `tsquery` parsing for prefix, logical (AND/OR), and semantic matching.
+
+---
+
+### 3.2 Non-Functional Requirements (NFR)
+
+#### NFR-1: Security & Compliance
+- **HIPAA Alignment**: All Protected Health Information (PHI) must be encrypted at rest (PostgreSQL RDS Encryption & S3 Bucket Encryption) and in transit (HTTPS/TLS 1.3, Secure WebSockets WSS).
+- **Authentication**: JWT validation with AWS Cognito token verification.
+- **Auditing**: All changes to clinical notes and appointment bookings must be logged with creation/modification timestamps and operator IDs.
+
+#### NFR-2: Performance & Reliability
+- **Scalability**: CQRS architecture using MediatR separates read paths (optimized queries, potential cache integration) from write paths (transaction-heavy).
+- **Network Resilience**: SignalR connections must implement automatic reconnection policies.
+- **Response Time**: Search queries over medical history must resolve in < 100ms using index-backed tsvector scans.
+
+---
+
+## 4. Database Schema Specification
+
+### 4.1 Entities & Relational Schema
+
+```sql
+-- PostgreSQL Schema Outline
+
+-- Enable uuid extension
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- Users (Cognito Sync)
+CREATE TABLE "Users" (
+    "Id" UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    "CognitoSub" VARCHAR(100) UNIQUE NOT NULL,
+    "Email" VARCHAR(256) NOT NULL,
+    "FullName" VARCHAR(200) NOT NULL,
+    "Role" VARCHAR(20) NOT NULL, -- 'Patient' or 'Doctor'
+    "Timezone" VARCHAR(100) NOT NULL DEFAULT 'UTC',
+    "CreatedAtUtc" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- Appointments Table (Optimistic Concurrency Control)
+CREATE TABLE "Appointments" (
+    "Id" UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    "PatientId" UUID NOT NULL REFERENCES "Users"("Id"),
+    "DoctorId" UUID NOT NULL REFERENCES "Users"("Id"),
+    "ScheduledStartUtc" TIMESTAMP WITH TIME ZONE NOT NULL,
+    "ScheduledEndUtc" TIMESTAMP WITH TIME ZONE NOT NULL,
+    "Status" VARCHAR(20) NOT NULL, -- 'Scheduled', 'InProgress', 'Completed', 'Cancelled'
+    "RoomName" VARCHAR(100) NOT NULL, -- WebRTC Room ID
+    "Version" INT NOT NULL DEFAULT 1, -- Concurrency token
+    "CreatedAtUtc" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CONSTRAINT "CK_Start_Before_End" CHECK ("ScheduledStartUtc" < "ScheduledEndUtc")
+);
+
+-- Index for appointment overlaps and quick lookup
+CREATE INDEX "IX_Appointments_Doctor_Time" ON "Appointments"("DoctorId", "ScheduledStartUtc", "ScheduledEndUtc");
+CREATE INDEX "IX_Appointments_Patient_Time" ON "Appointments"("PatientId", "ScheduledStartUtc", "ScheduledEndUtc");
+
+-- Clinical Notes (Full-Text Search support)
+CREATE TABLE "ClinicalNotes" (
+    "Id" UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    "AppointmentId" UUID UNIQUE NOT NULL REFERENCES "Appointments"("Id"),
+    "PatientId" UUID NOT NULL REFERENCES "Users"("Id"),
+    "DoctorId" UUID NOT NULL REFERENCES "Users"("Id"),
+    -- SOAP Fields
+    "Subjective" TEXT NULL,
+    "Objective" TEXT NULL,
+    "Assessment" TEXT NULL,
+    "Plan" TEXT NULL,
+    "TranscriptText" TEXT NULL,
+    -- PostgreSQL full-text search vector
+    "SearchVector" tsvector GENERATED ALWAYS AS (
+        to_tsvector('english', 
+            coalesce("Subjective", '') || ' ' || 
+            coalesce("Objective", '') || ' ' || 
+            coalesce("Assessment", '') || ' ' || 
+            coalesce("Plan", '')
+        )
+    ) STORED,
+    "CreatedAtUtc" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    "UpdatedAtUtc" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- GIN Index for PostgreSQL Full-Text Search
+CREATE INDEX "IX_ClinicalNotes_SearchVector" ON "ClinicalNotes" USING GIN ("SearchVector");
+
+-- Documents (Prescriptions, Medical Records, Presigned URL mapping)
+CREATE TABLE "MedicalDocuments" (
+    "Id" UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    "PatientId" UUID NOT NULL REFERENCES "Users"("Id"),
+    "UploadedBy" UUID NOT NULL REFERENCES "Users"("Id"),
+    "FileName" VARCHAR(255) NOT NULL,
+    "S3Key" VARCHAR(512) NOT NULL UNIQUE,
+    "ContentType" VARCHAR(100) NOT NULL,
+    "UploadedAtUtc" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+```
+
+---
+
+## 5. API Endpoints Specification
+
+### 5.1 Authentication (Cognito JWT validation middleware protects all except Auth endpoint)
+- `POST /api/auth/register` - Create user profile and link to Cognito Sub.
+- `GET /api/auth/me` - Retrieve authenticated user info.
+
+### 5.2 Appointments
+- `GET /api/appointments` - List appointments for the current authenticated user (Doctor/Patient).
+- `POST /api/appointments` - Book an appointment. 
+  - *Payload*: `{ DoctorId, ScheduledStartUtc, ScheduledEndUtc }`
+  - *Logic*: Check for overlaps, save with default `Version = 1`. If conflict arises or booking attempt fails due to optimistic concurrency check, return HTTP 409 (Conflict).
+- `PUT /api/appointments/{id}/cancel` - Cancel appointment.
+
+### 5.3 Consultation & Live Notes
+- `GET /api/consultations/{appointmentId}/notes` - Get notes for an active/past session.
+- `PUT /api/consultations/{appointmentId}/notes` - Update notes (author: Doctor only). Triggers SignalR broadcast to patient.
+- `POST /api/consultations/{appointmentId}/generate-soap` - Manually trigger transcription and LLM SOAP note generation from consultation audio.
+
+### 5.4 Medical Documents (S3 Vault)
+- `POST /api/documents/upload-url` - Generate an S3 presigned upload URL.
+  - *Payload*: `{ FileName, ContentType }`
+  - *Response*: `{ UploadUrl, S3Key }`
+- `POST /api/documents` - Confirm file upload and register document in DB.
+  - *Payload*: `{ FileName, S3Key, ContentType }`
+- `GET /api/documents/{id}/download-url` - Get a temporary S3 presigned download URL (valid for 15 minutes).
+- `GET /api/documents/patient/{patientId}` - List documents for a patient.
+
+### 5.5 Medical History Search
+- `GET /api/search/history?q={searchQuery}` - Search clinical history using PostgreSQL tsvector indexing. Returns list of matches with highlighted text segments.

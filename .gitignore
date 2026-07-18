@@ -1,0 +1,19 @@
+# Dotnet build folders
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+*.sln.docstates
+.vs/
+.idea/
+
+# Node build folders
+node_modules/
+dist/
+.env
+.env.*
+.DS_Store
+
+# Local Mock S3 bucket storage
+mock_s3_bucket/
+/mock_s3_bucket
